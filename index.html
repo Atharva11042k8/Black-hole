@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Atharva</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Inter:wght@200&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            margin: 0;
+            background-color: #000;
+            color: #fff;
+            overflow: hidden; /* We handle scrolling via JS virtual scroll */
+            font-family: 'Inter', sans-serif;
+        }
+
+        canvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            z-index: 1;
+        }
+
+        /* Virtual Scroll Container */
+        #virtual-scroll {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            overflow-y: auto;
+            z-index: 10;
+        }
+        
+        #scroll-content {
+            height: 600vh; /* Long scroll area */
+        }
+
+        #ui-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 20;
+            pointer-events: none;
+            mix-blend-mode: screen;
+        }
+
+        .title-text {
+            font-family: 'Cinzel', serif;
+            text-shadow: 0 0 30px rgba(255, 200, 100, 0.5);
+        }
+
+        .hud-text {
+            font-family: 'Inter', sans-serif;
+            font-size: 10px;
+            letter-spacing: 2px;
+            color: rgba(255, 255, 255, 0.6);
+        }
+
+        /* Loading Overlay */
+        #loader {
+            position: fixed;
+            inset: 0;
+            background: #000;
+            z-index: 100;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            transition: opacity 2s ease-out;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Loader -->
+    <div id="loader">
+        <div class="text-center">
+            <h1 class="text-2xl font-cinzel tracking-[0.5em] text-white/80 animate-pulse">loading</h1>
+        </div>
+    </div>
+
+    <!-- 3D Scene -->
+    <canvas id="gl"></canvas>
+
+    <!-- Invisible Scroll Track -->
+    <div id="virtual-scroll">
+        <div id="scroll-content"></div>
+    </div>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer" class="flex flex-col justify-between p-8 md:p-12 h-screen w-screen">
+        <!-- Top HUD -->
+        <div class="flex justify-between w-full opacity-0 transition-opacity duration-1000" id="hud-top">
+            <div class="hud-text">SYS.GRAVITY: <span id="gravity-val">NORMAL</span></div>
+            <div class="hud-text">dist:<span id="dist-val">45.0 AU</span></div>
+        </div>
+
+        <!-- Center Title -->
+        <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-center" id="main-title">
+            <h1 class="title-text text-5xl md:text-8xl lg:text-9xl tracking-widest opacity-0 transform translate-y-10 transition-all duration-1000 ease-out">
+                HADKE SAHEB
+            </h1>
+            <p class="mt-4 text-xs md:text-sm tracking-[0.8em] text-orange-200/50 uppercase opacity-0 transition-all duration-1000 delay-500" id="sub-title">
+                Atharva the Encoder
+            </p>
+        </div>
+
+        <!-- Bottom HUD -->
+        <div class="flex justify-between w-full items-end opacity-0 transition-opacity duration-1000" id="hud-bottom">
+            <div class="hud-text">
+                <div class="w-24 h-[1px] bg-white/30 mb-2"></div>
+                ORBITAL VELOCITY
+            </div>
+            <div class="hud-text text-right">
+                SCROLL TO INITIALIZE<br>
+                <span class="animate-pulse">▼</span>
+            </div>
+        </div>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+                "gsap": "https://unpkg.com/gsap@3.12.5/index.js",
+                "gsap/ScrollTrigger": "https://unpkg.com/gsap@3.12.5/ScrollTrigger.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+        import { GammaCorrectionShader } from 'three/addons/shaders/GammaCorrectionShader.js';
+        import gsap from 'gsap';
+
+        // --- CONFIGURATION ---
+        const CONFIG = {
+            particleCount: window.innerWidth < 768 ? 25000 : 60000,
+            camZ: 45,
+            blackHoleRadius: 4.0
+        };
+
+        // --- SCENE SETUP ---
+        const canvas = document.querySelector('#gl');
+        const renderer = new THREE.WebGLRenderer({ 
+            canvas, 
+            powerPreference: "high-performance",
+            antialias: false,
+            stencil: false,
+            depth: false // Disable depth for additive blending particles (perf boost)
+        });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.2;
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color('#030105'); // Very dark purple/black
+
+        const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 2, CONFIG.camZ);
+        camera.lookAt(0, 0, 0);
+
+        // --- POST PROCESSING ---
+        const composer = new EffectComposer(renderer);
+        const renderPass = new RenderPass(scene, camera);
+        composer.addPass(renderPass);
+
+        // 1. Unreal Bloom - The Glow
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = 0.15;
+        bloomPass.strength = 1.8; // Intense glow
+        bloomPass.radius = 0.5;
+        composer.addPass(bloomPass);
+
+        // 2. Grain & Chromatic Aberration Shader
+        const FilmShader = {
+            uniforms: {
+                tDiffuse: { value: null },
+                time: { value: 0 },
+                nIntensity: { value: 0.15 }, // Grain strength
+                sIntensity: { value: 0.05 }, // Scanline strength
+                sCount: { value: 4096 },
+                grayscale: { value: 0 }
+            },
+            vertexShader: `
+                varying vec2 vUv;
+                void main() {
+                    vUv = uv;
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+                }
+            `,
+            fragmentShader: `
+                uniform float time;
+                uniform float nIntensity;
+                uniform float sIntensity;
+                uniform float sCount;
+                uniform sampler2D tDiffuse;
+                varying vec2 vUv;
+
+                void main() {
+                    vec4 color = texture2D(tDiffuse, vUv);
+                    
+                    // Chromatic Aberration
+                    float r = texture2D(tDiffuse, vUv + vec2(0.002, 0.0)).r;
+                    float b = texture2D(tDiffuse, vUv - vec2(0.002, 0.0)).b;
+                    color.r = r;
+                    color.b = b;
+
+                    // Film Grain
+                    float dx = vUv.x * (1.0 / 512.0);
+                    float dy = vUv.y * (1.0 / 512.0);
+                    vec2 coord = vUv * vec2(dx, dy);
+                    float noise = fract(sin(dot(vUv + time, vec2(12.9898, 78.233))) * 43758.5453);
+                    color.rgb += noise * nIntensity;
+
+                    // Vignette
+                    float dist = distance(vUv, vec2(0.5));
+                    color.rgb *= smoothstep(0.8, 0.2, dist * (1.0 + nIntensity));
+
+                    gl_FragColor = color;
+                }
+            `
+        };
+
+        const filmPass = new ShaderPass(FilmShader);
+        filmPass.renderToScreen = true;
+        composer.addPass(filmPass);
+
+        // --- BLACK HOLE SHADER SYSTEM ---
+
+        // Custom particle texture generation
+        const getParticleTexture = () => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const ctx = canvas.getContext('2d');
+            const grad = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+            grad.addColorStop(0, 'rgba(255,255,255,1)');
+            grad.addColorStop(0.4, 'rgba(255,255,255,0.3)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0,0,32,32);
+            return new THREE.CanvasTexture(canvas);
+        };
+
+        const uniforms = {
+            uTime: { value: 0 },
+            uScroll: { value: 0 },
+            uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
+            uColorOuter: { value: new THREE.Color('#ff4d00') }, // Red/Orange
+            uColorInner: { value: new THREE.Color('#88eeff') }  // Blue/White
+        };
+
+        const vs = `
+            uniform float uTime;
+            uniform float uScroll;
+            uniform float uPixelRatio;
+            
+            attribute float aSize;
+            attribute float aSpeed;
+            attribute float aAngle;
+            attribute float aRadius;
+            attribute float aYOffset; // For disk thickness
+            
+            varying vec3 vColor;
+            varying float vAlpha;
+
+            // 3D rotation matrix
+            mat3 rotateY(float angle) {
+                float c = cos(angle);
+                float s = sin(angle);
+                return mat3(c, 0, s, 0, 1, 0, -s, 0, c);
+            }
+            mat3 rotateX(float angle) {
+                float c = cos(angle);
+                float s = sin(angle);
+                return mat3(1, 0, 0, 0, c, -s, 0, s, c);
+            }
+
+            void main() {
+                // Physics Simulation
+                
+                // 1. Orbit Logic
+                // Speed increases closer to center (Kepler-ish)
+                float speedMultiplier = 1.0 + (10.0 / aRadius) * uScroll; 
+                float currentAngle = aAngle + (uTime * aSpeed * speedMultiplier * 0.2);
+                
+                // 2. Accretion Disk Formation
+                // We warp the flat disk based on visual relativity
+                float currentRadius = aRadius;
+                
+                // Pull in radius as we scroll (Collapse effect)
+                currentRadius = mix(currentRadius, currentRadius * 0.4, uScroll); 
+                
+                // Basic Position
+                vec3 pos = vec3(
+                    cos(currentAngle) * currentRadius,
+                    aYOffset * (1.0 - uScroll * 0.8), // Flatten disk on scroll
+                    sin(currentAngle) * currentRadius
+                );
+
+                // 3. Gravitational Lensing (The Fake Warp)
+                // If particle is BEHIND black hole (relative to camera), warp it UP or DOWN
+                
+                // Tilt the system first to match camera view
+                float tilt = 1.2 * uScroll; // Tilt towards camera as we scroll
+                pos = rotateX(tilt * 0.5) * pos;
+                
+                // Lensing logic:
+                // If Z is negative (behind center) and X is close to 0, push Y up/down
+                // This creates the "Halo" ring over the top
+                float distToCenter = length(pos);
+                float bendFactor = smoothstep(6.0, 0.0, distToCenter); // Stronger near center
+                
+                // Only bend particles behind the "event horizon" sphere
+                if(pos.z < 0.0) {
+                     float bendStrength = 4.0 * uScroll;
+                     // Push Y based on Y offset direction
+                     pos.y += sign(pos.y) * bendStrength * bendFactor * (1.0 - abs(pos.x)/10.0);
+                }
+
+                vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+                gl_Position = projectionMatrix * mvPosition;
+
+                // 4. Relativistic Doppler Shift (Color)
+                // Fast moving particles (close to center) -> Blue/White
+                // Slow moving (edge) -> Red/Orange
+                float velocity = 1.0 / currentRadius;
+                float heat = smoothstep(0.0, 0.3, velocity * uScroll);
+                
+                vec3 cRed = vec3(1.0, 0.3, 0.1);
+                vec3 cBlue = vec3(0.5, 0.8, 1.0);
+                vec3 cWhite = vec3(1.0, 0.9, 0.8);
+                
+                vec3 finalColor = mix(cRed, cWhite, heat);
+                finalColor = mix(finalColor, cBlue, heat * heat); // Hotter = Bluer
+
+                vColor = finalColor;
+                
+                // Size attenuation
+                gl_PointSize = aSize * uPixelRatio * (50.0 / -mvPosition.z);
+                
+                // Flicker near center
+                vAlpha = 1.0;
+                if(currentRadius < 5.0) {
+                    vAlpha = 0.8 + 0.2 * sin(uTime * 20.0 + aAngle);
+                }
+            }
+        `;
+
+        const fs = `
+            uniform vec3 uColorOuter;
+            uniform vec3 uColorInner;
+            
+            varying vec3 vColor;
+            varying float vAlpha;
+            
+            void main() {
+                // Soft circle
+                vec2 center = gl_PointCoord - 0.5;
+                float dist = length(center);
+                if(dist > 0.5) discard;
+                
+                float glow = 1.0 - (dist * 2.0);
+                glow = pow(glow, 2.0); // Sharper glow
+
+                gl_FragColor = vec4(vColor, vAlpha * glow);
+            }
+        `;
+
+        // --- PARTICLE GENERATION ---
+        const geometry = new THREE.BufferGeometry();
+        const count = CONFIG.particleCount;
+        
+        const pos = new Float32Array(count * 3);
+        const sizes = new Float32Array(count);
+        const speeds = new Float32Array(count);
+        const angles = new Float32Array(count);
+        const radii = new Float32Array(count);
+        const yOffsets = new Float32Array(count);
+
+        for(let i = 0; i < count; i++) {
+            const i3 = i * 3;
+            
+            // Initial nebula distribution
+            const r = 5 + Math.random() * 30; // Radius 5 to 35
+            const angle = Math.random() * Math.PI * 2;
+            
+            // Y spread (thickness of disk)
+            // Gaussian-like distribution for density near plane
+            const ySpread = (Math.random() - 0.5) * (Math.random() < 0.5 ? 2 : 10);
+            
+            radii[i] = r;
+            angles[i] = angle;
+            yOffsets[i] = ySpread * (r / 20); // Thicker at edges
+            
+            sizes[i] = Math.random();
+            speeds[i] = 1.0 + Math.random();
+
+            // Placeholder positions (calculated in shader)
+            pos[i3] = 0; pos[i3+1] = 0; pos[i3+2] = 0;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+        geometry.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+        geometry.setAttribute('aAngle', new THREE.BufferAttribute(angles, 1));
+        geometry.setAttribute('aRadius', new THREE.BufferAttribute(radii, 1));
+        geometry.setAttribute('aYOffset', new THREE.BufferAttribute(yOffsets, 1));
+
+        const material = new THREE.ShaderMaterial({
+            vertexShader: vs,
+            fragmentShader: fs,
+            uniforms: uniforms,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            transparent: true
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- THE EVENT HORIZON (BLACK SPHERE) ---
+        const sphereGeo = new THREE.SphereGeometry(CONFIG.blackHoleRadius * 0.95, 64, 64);
+        const sphereMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+        const blackHole = new THREE.Mesh(sphereGeo, sphereMat);
+        scene.add(blackHole);
+        
+        // Add an "Inner Ring" glow mesh for extra punch near the event horizon
+        const ringGeo = new THREE.RingGeometry(CONFIG.blackHoleRadius, CONFIG.blackHoleRadius + 0.5, 64);
+        const ringMat = new THREE.MeshBasicMaterial({ 
+            color: 0xffffff, 
+            side: THREE.DoubleSide, 
+            transparent: true, 
+            opacity: 0.0 // Starts invisible, fades in
+        });
+        const innerRing = new THREE.Mesh(ringGeo, ringMat);
+        innerRing.rotation.x = Math.PI / 2;
+        scene.add(innerRing);
+
+
+        // --- ANIMATION & SCROLL LOGIC ---
+        
+        let targetScroll = 0;
+        let currentScroll = 0;
+        const scrollContainer = document.getElementById('virtual-scroll');
+
+        scrollContainer.addEventListener('scroll', (e) => {
+            const maxScroll = scrollContainer.scrollHeight - window.innerHeight;
+            targetScroll = scrollContainer.scrollTop / maxScroll;
+        });
+
+        // Mouse Parallax
+        const mouse = { x: 0, y: 0 };
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        });
+
+        const clock = new THREE.Clock();
+
+        function animate() {
+            const time = clock.getElapsedTime();
+            
+            // Smooth Scroll Damping
+            currentScroll += (targetScroll - currentScroll) * 0.05;
+            
+            // Update Uniforms
+            uniforms.uTime.value = time;
+            uniforms.uScroll.value = currentScroll;
+            filmPass.uniforms.time.value = time;
+
+            // Camera Choreography
+            // 1. Zoom In
+            const camDist = THREE.MathUtils.lerp(CONFIG.camZ, 12, currentScroll);
+            camera.position.z = camDist;
+            
+            // 2. Vertical Movement (Go "above" the disk)
+            const camY = THREE.MathUtils.lerp(2, 8, currentScroll);
+            camera.position.y = camY;
+
+            // 3. Look At with Mouse Parallax
+            const parallaxStrength = 0.5 * (1.0 - currentScroll); // Less parallax when zoomed in
+            const lookAtTarget = new THREE.Vector3(
+                mouse.x * parallaxStrength, 
+                mouse.y * parallaxStrength, 
+                0
+            );
+            camera.lookAt(lookAtTarget);
+
+            // 4. Black Hole Scale Pulse (Subtle breathing)
+            const pulse = 1.0 + Math.sin(time * 2.0) * 0.005;
+            blackHole.scale.set(pulse, pulse, pulse);
+
+            // 5. Inner Ring Opacity (Only visible at high scroll)
+            if(currentScroll > 0.6) {
+                innerRing.material.opacity = (currentScroll - 0.6) * 2.0;
+                innerRing.lookAt(camera.position); // Always face camera for "halo" effect
+            } else {
+                innerRing.material.opacity = 0;
+            }
+
+            // UI Updates based on scroll
+            if(currentScroll > 0.1) {
+                gsap.to('#main-title', { opacity: 0, y: -50, duration: 0.5, overwrite: true });
+                gsap.to('#sub-title', { opacity: 0, duration: 0.5, overwrite: true });
+            } else {
+                gsap.to('#main-title', { opacity: 1, y: 0, duration: 0.5, overwrite: true });
+                gsap.to('#sub-title', { opacity: 0.7, duration: 0.5, overwrite: true });
+            }
+
+            // HUD Data update
+            const dist = 45.0 - (currentScroll * 35.0);
+            document.getElementById('dist-val').innerText = dist.toFixed(1) + " AU";
+            
+            const grav = currentScroll > 0.8 ? "CRITICAL" : (currentScroll > 0.4 ? "HIGH" : "NORMAL");
+            const gravEl = document.getElementById('gravity-val');
+            gravEl.innerText = grav;
+            gravEl.style.color = grav === "CRITICAL" ? "#ff4d4d" : "white";
+
+            composer.render();
+            requestAnimationFrame(animate);
+        }
+
+        // --- INIT SEQUENCE ---
+        window.onload = () => {
+            const loader = document.getElementById('loader');
+            
+            setTimeout(() => {
+                loader.style.opacity = '0';
+                
+                // Trigger intro animations
+                const title = document.querySelector('#main-title h1');
+                const subtitle = document.querySelector('#sub-title');
+                const topHud = document.getElementById('hud-top');
+                const botHud = document.getElementById('hud-bottom');
+
+                title.classList.remove('translate-y-10', 'opacity-0');
+                subtitle.classList.remove('opacity-0');
+                
+                setTimeout(() => {
+                    topHud.classList.remove('opacity-0');
+                    botHud.classList.remove('opacity-0');
+                    loader.remove(); // Cleanup DOM
+                }, 1000);
+
+            }, 1500); // Fake load time
+
+            animate();
+        };
+
+        // Resize Handling
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+            uniforms.uPixelRatio.value = Math.min(window.devicePixelRatio, 2);
+        });
+
+    </script>
+</body>
+</html>
